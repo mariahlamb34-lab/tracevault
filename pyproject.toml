@@ -1,0 +1,39 @@
+[build-system]
+requires = []
+build-backend = "_pep517"
+backend-path = ["."]
+
+[project]
+name = "tracevault"
+version = "0.1.0"
+description = "Zero-dependency SQLite FTS5 JSONL log indexer, boundary-fact pinner & compaction auditor for autonomous agents"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+    { name = "neonlive", email = "neonlive@neonlive.surge.sh" }
+]
+keywords = ["ai-agents", "mcp", "sqlite", "fts5", "jsonl", "llm-memory", "compaction", "devtools"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Database",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: System :: Logging",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/mariahlamb34-lab/tracevault"
+Repository = "https://github.com/mariahlamb34-lab/tracevault.git"
+Issues = "https://github.com/mariahlamb34-lab/tracevault/issues"
+
+[project.scripts]
+tracevault = "tracevault.cli:main"

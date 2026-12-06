@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+.pytest_cache/
+.tracevault.db
+.tracevault.db-*
+*.db
+*.db-wal
+*.db-shm
