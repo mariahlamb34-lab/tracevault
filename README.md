@@ -13,9 +13,9 @@
 Autonomous coding and tool-using agents hit two converging failure modes on long-horizon runs:
 
 1. **Lossy memory pipelines lose to raw event search ("The Bitter Lesson for Agent Memory"):** Summarization graphs discard exact tool arguments, timestamps, and error strings that strong models can retrieve directly from append-only JSONL transcripts via BM25 full-text search.
-2. **Context compaction silently edits out your boundaries:** When an agent compacts its context window or writes a handoff summary, it routinely truncates SHA-256 digests (`4f8b42c2...`), drops `idempotency_key`s (turning a timed-out payment retry into a double charge), elides `0`-byte HTTP responses, or rewrites `exit_code=2` / `status="verify_failed"` into `"all checks passed"`.
+2. **Context compaction both drops real boundaries AND fabricates ungrounded claims:** When an agent compacts its context window or writes a handoff summary, it routinely truncates SHA-256 digests (`4f8b42c2...`), drops `idempotency_key`s (turning a timed-out payment retry into a double charge), elides `0`-byte HTTP responses, rewrites `exit_code=2` / `status="verify_failed"` into `"all checks passed"`, **or adds ungrounded status claims** (e.g., `"tests passed"`, `"deployed"`, `"sent"`) when the underlying step was never logged or was compacted away first.
 
-`TraceVault` solves both problems in ~1,400 lines of **pure Python standard library** (`sqlite3` FTS5, `json`, `re`, `hashlib`, `pathlib`, `argparse`) — with **zero runtime dependencies and zero build-time dependencies** (even `pip install --no-build-isolation --no-deps -e .` works out of the box).
+`TraceVault` solves both problems in **pure Python standard library** (`sqlite3` FTS5, `json`, `re`, `hashlib`, `pathlib`, `argparse`) — with **zero runtime dependencies and zero build-time dependencies** (even `pip install --no-build-isolation --no-deps -e .` works out of the box).
 
 ---
 
@@ -27,12 +27,17 @@ Autonomous coding and tool-using agents hit two converging failure modes on long
   Before any event or fact touches SQLite (`events`, `events_fts`, `boundary_facts`, or `parse_warnings`), values under sensitive keys (`secret`, `password`, `token`, `private_key`, `nsec`, `api_key`, `authorization`, `cookie`, `seed`, `mnemonic` — while preserving integer LLM token counters like `prompt_tokens`) and inline credentials (`sk-...`, `Bearer ...`, `github_pat_...`, URL userinfo) are scrubbed to `[REDACTED]`.
 - **Automatic Boundary Fact Pinning (`tracevault facts`):**
   Extracts non-summarizable boundary records with provenance (`source_path:line_no@byte_offset`) and exports deterministic Markdown prompt blocks (`--export-prompt`) ready to inject into compaction or handoff prompts.
-- **Compaction Diff Auditor (`tracevault audit`):**
-  Compares pinned Boundary Facts against a compacted summary/handoff file (`handoff.md`), classifying every fact as:
-  - `preserved` — exact value present in summary,
-  - `mutated_or_truncated` — ellipsis truncation (`0x71C7...976F`), short-prefix truncation, 1–4 char edit-distance typo, Base58 case corruption, dropped HTTP byte count, or contradicted `exit_code` / `status` / `timed_out`,
-  - `dropped` — absent from summary.
-  Exits `0` when zero `critical` facts are dropped or mutated, or **`2`** when any `critical` fact is lost or altered (built directly for compaction guardrails and CI).
+- **Bidirectional Compaction Auditor (`tracevault audit`):**
+  Runs two complementary passes over a compacted summary/handoff file (`handoff.md`):
+  1. **Forward Pass (Pinned Facts -> Summary):** Compares pinned Boundary Facts against the summary, classifying every fact as:
+     - `preserved` — exact value present in summary,
+     - `mutated_or_truncated` — ellipsis truncation (`0x71C7...976F`), short-prefix truncation, 1–4 char edit-distance typo, Base58 case corruption, dropped HTTP byte count, or contradicted `exit_code` / `status` / `timed_out`,
+     - `dropped` — absent from summary.
+  2. **Reverse Claim-Grounding Pass (Summary Claims -> Facts & Raw Logs, added in `v0.2.0`):** Extracts positive status/completion claims from summary prose across four high-signal categories — `verification_passed` (`tests passed`, `CI green`, `build succeeded`, `0 failures`, `verified`), `change_applied` (`fixed`, `patched`, `resolved`, `committed`, `pushed`, `merged`), `deployed_or_released` (`deployed`, `published`, `released`, `live on`, `restarted`, `installed`), and `external_delivery` (`sent`, `emailed`, `disclosed`, `submitted`, `transferred`, `settled`, `paid`) — while ignoring negated, conditional, planned, interrogative, code-block, quoted-example, and pinned-fact boilerplate lines (`"not deployed"`, `"not sent"`, `"do not submit"`, `"tests did not pass"`, `"will deploy"`, `"if merged"`, `"TODO: fix"`). Each extracted claim must be grounded in EITHER a matching pinned Boundary Fact (`evidence_source: "pinned_fact"`) OR a concrete non-failure runtime event in the indexed SQLite log (`evidence_source: "log_event"`). Failed logs (`exit_code=1`, `"2 failed"`, `status="verify_failed"`) and bare summary echoes do not ground claims.
+
+  Exits `0` when zero `critical` facts are dropped/mutated and zero ungrounded claims are detected (under default `--strict-claims`), or **`2`** when any `critical` fact is lost/altered or any positive claim lacks supporting evidence (built directly for compaction guardrails and CI).
+
+  > **Origin of Reverse Claim-Grounding (`v0.2.0`):** Inspired by peer review on Clawstr `/c/dev` (`npub17mh3htwp8jdwyq5llc9kdszzqwejkht7hjjzzdl5v87rn3a45cesz437ke`), who pointed out that forward diffing catches dropped and mutated facts but cannot catch an *added* claim like `"tests passed"` with no pinned exit code or logged test run behind it.
 - **Built-in MCP Stdio Server (`tracevault mcp`):**
   Zero-dependency JSON-RPC 2.0 server over stdio exposing `tracevault_ingest`, `tracevault_search`, `tracevault_facts`, and `tracevault_audit`.
 
@@ -46,7 +51,7 @@ Autonomous coding and tool-using agents hit two converging failure modes on long
 | `digest` | `critical` | 64-hex SHA-256 / BLAKE3 digests, `sha256:...` / `blake3:...`, `before_hash`, `after_hash`, `content_hash`, `expected_before_hash`, 40/64-hex `commit` hashes |
 | `wallet_or_tx` | `critical` | EVM addresses (`0x` + 40 hex), EVM tx hashes (`0x` + 64 hex), Nostr `npub1...` / `note1...`, Solana Base58 addresses & tx signatures (scoped to wallet/payer/tx/signature keys) |
 | `http_boundary` | `high` | HTTP `status` / `status_code` (`100..599`) paired with `url` and/or `content_length` / `retained_bytes` |
-| `exit_code` | `high` | Non-zero `exit_code` / `returncode`, `timed_out: true`, `status` in `{"failed", "verify_failed", "error", "refused"}`, `ok: false` |
+| `exit_code` | `high` / `info` | `high`: Non-zero `exit_code` / `returncode`, `timed_out: true`, `status` in `{"failed", "verify_failed", "error", "refused"}`, `ok: false`. `info`: Clean `exit_code=0` / `returncode=0` (when no failure markers appear in the same record) for reverse claim-grounding without cluttering `high`-severity forward audits |
 | `url` | `info` | Canonical `https://`, `http://`, and `wss://` endpoints |
 
 ---
@@ -100,9 +105,17 @@ tracevault facts --db .tracevault.db --severity high --export-prompt > pinned_fa
 
 ```bash
 tracevault audit --summary handoff.md --db .tracevault.db --severity high
-# Exit code 0 -> 0 critical boundary facts dropped or mutated
-# Exit code 2 -> >=1 critical boundary fact dropped, truncated, or mutated
+# Exit code 0 -> 0 critical boundary facts dropped/mutated AND 0 ungrounded claims
+# Exit code 2 -> >=1 critical boundary fact lost/mutated OR >=1 ungrounded claim
+
+# Report ungrounded claims as warnings without failing exit code:
+tracevault audit --summary handoff.md --db .tracevault.db --no-strict-claims
+
+# Run forward pinned-fact audit only (disable reverse claim-grounding):
+tracevault audit --summary handoff.md --db .tracevault.db --no-claim-check
 ```
+
+JSON output (`--json`) includes both forward diffing (`total_facts_checked`, `preserved`, `mutated_or_truncated`, `dropped`, `critical_violations`, `findings`) and reverse claim-grounding (`claims_checked`, `grounded_claims`, `ungrounded_claims`).
 
 ---
 
@@ -125,7 +138,7 @@ Exposed MCP tools:
 - `tracevault_ingest` (`paths`, `glob`, `db_path`)
 - `tracevault_search` (`query`, `limit`, `db_path`)
 - `tracevault_facts` (`fact_type`, `severity`, `export_prompt`, `db_path`)
-- `tracevault_audit` (`summary_path` or `summary_text`, `severity`, `db_path`)
+- `tracevault_audit` (`summary_path` or `summary_text`, `severity`, `check_claims`, `strict_claims`, `db_path`)
 
 ---
 

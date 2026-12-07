@@ -5,7 +5,7 @@ backend-path = ["."]
 
 [project]
 name = "tracevault"
-version = "0.1.0"
+version = "0.2.0"
 description = "Zero-dependency SQLite FTS5 JSONL log indexer, boundary-fact pinner & compaction auditor for autonomous agents"
 readme = "README.md"
 requires-python = ">=3.10"

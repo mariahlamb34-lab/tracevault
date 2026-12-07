@@ -120,8 +120,9 @@ def get_mcp_tools_schema() -> list[dict[str, Any]]:
         {
             "name": "tracevault_audit",
             "description": (
-                "Audit a compacted summary or handoff file against pinned Boundary Facts, "
-                "classifying each as preserved, mutated_or_truncated, or dropped."
+                "Bidirectionally audit a compacted summary or handoff file: verify pinned "
+                "Boundary Facts (preserved, mutated_or_truncated, dropped) AND run reverse "
+                "claim-grounding on positive status claims against pinned facts and raw log events."
             ),
             "inputSchema": {
                 "type": "object",
@@ -138,6 +139,22 @@ def get_mcp_tools_schema() -> list[dict[str, Any]]:
                         "type": "string",
                         "enum": ["critical", "high", "info"],
                         "default": "high",
+                    },
+                    "check_claims": {
+                        "type": "boolean",
+                        "default": True,
+                        "description": (
+                            "Run reverse claim-grounding verification on positive status claims "
+                            "in the summary (default: true)."
+                        ),
+                    },
+                    "strict_claims": {
+                        "type": "boolean",
+                        "default": True,
+                        "description": (
+                            "Fail audit (ok=false, exit_code=2) if any ungrounded claim is detected "
+                            "(default: true)."
+                        ),
                     },
                     "db_path": {
                         "type": "string",
@@ -238,6 +255,16 @@ def _dispatch_tool_call(
             raise ValueError("Provide either 'summary_path' or 'summary_text'")
 
         severity = str(arguments.get("severity") or "high")
+        check_claims = (
+            bool(arguments["check_claims"])
+            if "check_claims" in arguments
+            else True
+        )
+        strict_claims = (
+            bool(arguments["strict_claims"])
+            if "strict_claims" in arguments
+            else True
+        )
         conn = connect_db(target_db)
         try:
             report = audit_compaction(
@@ -245,6 +272,8 @@ def _dispatch_tool_call(
                 summary_body,
                 min_severity=severity,
                 summary_source=source_label,
+                check_claims=check_claims,
+                strict_claims=strict_claims,
             )
         finally:
             conn.close()

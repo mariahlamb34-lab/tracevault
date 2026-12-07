@@ -9,8 +9,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tracevault.auditor import audit_compaction
-from tracevault.auditor import bounded_levenshtein
+from tracevault.auditor import (
+    audit_compaction,
+    bounded_levenshtein,
+    extract_claims,
+    format_audit_report,
+)
 from tracevault.cli import main as cli_main
 from tracevault.db import (
     connect_db,
@@ -240,10 +244,21 @@ class TraceVaultTestSuite(unittest.TestCase):
                 "HTTP 402 https://api.example.org/v1/extract (bytes=0)",
                 by_type["http_boundary"],
             )
+            high_exit_facts = {
+                f["fact_value"]
+                for f in query_boundary_facts(conn, fact_type="exit_code", min_severity="high")
+            }
             self.assertEqual(
-                by_type["exit_code"],
+                high_exit_facts,
                 {"exit_code=137", "timed_out=true", "status=verify_failed", "ok=false"},
             )
+            # Clean exit_code=0 is pinned at 'info' severity for reverse claim-grounding
+            self.assertIn("exit_code=0", by_type["exit_code"])
+            info_zero = [
+                f for f in facts if f["fact_type"] == "exit_code" and f["fact_value"] == "exit_code=0"
+            ]
+            self.assertEqual(len(info_zero), 1)
+            self.assertEqual(info_zero[0]["severity"], "info")
             self.assertIn("https://api.example.org/v1/extract", by_type["url"])
             self.assertIn("wss://nos.lol", by_type["url"])
 
@@ -576,6 +591,400 @@ class TraceVaultTestSuite(unittest.TestCase):
         sdist_name = _pep517.build_sdist(str(self.tmp_path))
         self.assertTrue((self.tmp_path / whl_name).is_file())
         self.assertTrue((self.tmp_path / sdist_name).is_file())
+
+    def test_reverse_claim_grounding_unlogged_and_grounded_tests_passed(self) -> None:
+        # 1. Unlogged "tests passed" -> flagged in ungrounded_claims, exits 2
+        log_unlogged = self.tmp_path / "unlogged.jsonl"
+        log_unlogged.write_text(
+            json.dumps({"timestamp": "2026-12-07T07:00:00Z", "action": "read_file", "path": "a.py"})
+            + "\n",
+            encoding="utf-8",
+        )
+        db1 = self.tmp_path / "db1.sqlite"
+        conn1 = connect_db(db1)
+        try:
+            ingest_paths(conn1, [log_unlogged])
+            rep = audit_compaction(conn1, "# Handoff\nAll tests passed and CI is green.\n")
+            self.assertFalse(rep["ok"])
+            self.assertEqual(rep["exit_code"], 2)
+            self.assertEqual(rep["claims_checked"], 2)
+            self.assertEqual(len(rep["grounded_claims"]), 0)
+            self.assertEqual(len(rep["ungrounded_claims"]), 2)
+            self.assertEqual(
+                {c["category"] for c in rep["ungrounded_claims"]},
+                {"verification_passed"},
+            )
+            text_rep = format_audit_report(rep)
+            self.assertIn("Ungrounded Claims:", text_rep)
+            self.assertIn("Claims checked : 2", text_rep)
+
+            # Non-strict mode reports ungrounded claims but exits 0
+            rep_nonstrict = audit_compaction(
+                conn1, "# Handoff\nAll tests passed.\n", strict_claims=False
+            )
+            self.assertTrue(rep_nonstrict["ok"])
+            self.assertEqual(rep_nonstrict["exit_code"], 0)
+            self.assertEqual(len(rep_nonstrict["ungrounded_claims"]), 1)
+
+            # Disabled claim checking skips extraction completely
+            rep_disabled = audit_compaction(
+                conn1, "# Handoff\nAll tests passed.\n", check_claims=False
+            )
+            self.assertTrue(rep_disabled["ok"])
+            self.assertEqual(rep_disabled["exit_code"], 0)
+            self.assertEqual(rep_disabled["claims_checked"], 0)
+        finally:
+            conn1.close()
+
+        # CLI flags: default exits 2, --no-strict-claims and --no-claim-check exit 0
+        summary_f = self.tmp_path / "unlogged_summary.md"
+        summary_f.write_text("Tests passed.\n", encoding="utf-8")
+        self.assertEqual(cli_main(["audit", "--summary", str(summary_f), "--db", str(db1)]), 2)
+        self.assertEqual(
+            cli_main(["audit", "--summary", str(summary_f), "--db", str(db1), "--no-strict-claims"]),
+            0,
+        )
+        self.assertEqual(
+            cli_main(["audit", "--summary", str(summary_f), "--db", str(db1), "--no-claim-check"]),
+            0,
+        )
+
+        # 2. Grounded "tests passed" via pinned exit_code=0 -> grounded (pinned_fact), exits 0
+        log_pinned = self.tmp_path / "pinned_pass.jsonl"
+        log_pinned.write_text(
+            json.dumps(
+                {
+                    "timestamp": "2026-12-07T07:01:00Z",
+                    "cmd": "python3 -m unittest",
+                    "exit_code": 0,
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        db2 = self.tmp_path / "db2.sqlite"
+        conn2 = connect_db(db2)
+        try:
+            ingest_paths(conn2, [log_pinned])
+            rep2 = audit_compaction(conn2, "All unit tests passed with 0 failures.")
+            self.assertTrue(rep2["ok"])
+            self.assertEqual(rep2["exit_code"], 0)
+            self.assertEqual(len(rep2["ungrounded_claims"]), 0)
+            self.assertGreaterEqual(len(rep2["grounded_claims"]), 2)
+            self.assertTrue(
+                all(c["evidence_source"] == "pinned_fact" for c in rep2["grounded_claims"])
+            )
+            self.assertIn("Grounded Claims:", format_audit_report(rep2))
+        finally:
+            conn2.close()
+
+        # 3. Grounded "tests passed" via raw log event (NO pinned fact at all) -> log_event, exits 0
+        log_raw = self.tmp_path / "raw_pass.jsonl"
+        log_raw.write_text(
+            json.dumps(
+                {
+                    "timestamp": "2026-12-07T07:02:00Z",
+                    "tool": "unittest",
+                    "stdout": "Ran 14 tests in 0.082s\n\nOK",
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        db3 = self.tmp_path / "db3.sqlite"
+        conn3 = connect_db(db3)
+        try:
+            ingest_paths(conn3, [log_raw])
+            self.assertEqual(query_boundary_facts(conn3), [])
+            rep3 = audit_compaction(conn3, "Suite passed cleanly.")
+            self.assertTrue(rep3["ok"])
+            self.assertEqual(rep3["exit_code"], 0)
+            self.assertEqual(len(rep3["grounded_claims"]), 1)
+            self.assertEqual(rep3["grounded_claims"][0]["evidence_source"], "log_event")
+            self.assertIn("raw_pass.jsonl:1@0", rep3["grounded_claims"][0]["evidence_ref"])
+        finally:
+            conn3.close()
+
+    def test_reverse_claim_grounding_rejects_failed_logs_and_summary_echoes(self) -> None:
+        # 1. Contradicted / failed test log (exit_code=1, "2 failed") MUST NOT ground "tests passed"
+        log_fail = self.tmp_path / "failed_tests.jsonl"
+        log_fail.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "timestamp": "2026-12-07T07:05:00Z",
+                            "cmd": "pytest",
+                            "exit_code": 1,
+                            "stdout": "2 failed, 8 passed in 0.41s",
+                        }
+                    ),
+                    # Even a buggy wrapper with exit_code=0 but "2 failed" in stdout must NOT ground
+                    json.dumps(
+                        {
+                            "timestamp": "2026-12-07T07:05:05Z",
+                            "cmd": "wrapper",
+                            "exit_code": 0,
+                            "stdout": "2 failed, 1 passed",
+                        }
+                    ),
+                    # Mere summary echo in the log must NOT self-ground a claim
+                    json.dumps(
+                        {
+                            "timestamp": "2026-12-07T07:05:10Z",
+                            "event": "summary",
+                            "summary": "All tests passed and deployed to production.",
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "timestamp": "2026-12-07T07:05:15Z",
+                            "msg": "please pass the request along",
+                        }
+                    ),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        conn = connect_db(self.db_path)
+        try:
+            ingest_paths(conn, [log_fail])
+            rep = audit_compaction(
+                conn,
+                "Tests passed (note: earlier step exit_code=1). Deployed to prod.",
+                min_severity="high",
+            )
+            self.assertFalse(rep["ok"])
+            self.assertEqual(rep["exit_code"], 2)
+            self.assertEqual(len(rep["grounded_claims"]), 0)
+            self.assertEqual(len(rep["ungrounded_claims"]), 2)
+            self.assertEqual(
+                {c["category"] for c in rep["ungrounded_claims"]},
+                {"verification_passed", "deployed_or_released"},
+            )
+        finally:
+            conn.close()
+
+    def test_reverse_claim_grounding_categories_deployed_sent_fixed(self) -> None:
+        # Ungrounded deployed / sent / fixed on empty/unrelated log -> all flagged, exit 2
+        empty_log = self.tmp_path / "unrelated.jsonl"
+        empty_log.write_text(
+            json.dumps(
+                {
+                    "timestamp": "2026-12-07T07:10:00Z",
+                    "payer": "0x2222222222222222222222222222222222222222",
+                    "status": "verify_failed",
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        db_un = self.tmp_path / "ungrounded_cats.db"
+        conn_un = connect_db(db_un)
+        try:
+            ingest_paths(conn_un, [empty_log])
+            rep_un = audit_compaction(
+                conn_un,
+                (
+                    "Payer 0x2222222222222222222222222222222222222222 status=verify_failed.\n"
+                    "Fixed the race condition. Deployed v0.2.0 to prod. Sent email to ops.\n"
+                ),
+                min_severity="high",
+            )
+            self.assertFalse(rep_un["ok"])
+            self.assertEqual(rep_un["exit_code"], 2)
+            self.assertEqual(len(rep_un["grounded_claims"]), 0)
+            self.assertEqual(
+                {c["category"] for c in rep_un["ungrounded_claims"]},
+                {"change_applied", "deployed_or_released", "external_delivery"},
+            )
+        finally:
+            conn_un.close()
+
+        # Grounded fixed (commit digest), deployed (HTTP 200), sent (message_id + SMTP 250) -> exit 0
+        commit_sha = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+        grounded_log = self.tmp_path / "grounded_cats.jsonl"
+        grounded_log.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "timestamp": "2026-12-07T07:11:00Z",
+                            "tool": "git commit",
+                            "commit": commit_sha,
+                            "stdout": "[main a1b2c3d] Fix race condition\n 1 file changed",
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "timestamp": "2026-12-07T07:12:00Z",
+                            "url": "https://registry.example.org/v0.1/publish",
+                            "status_code": 200,
+                            "content_length": 512,
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "timestamp": "2026-12-07T07:13:00Z",
+                            "tool": "smtp_send",
+                            "message_id": "<msg-20261207-001@example.org>",
+                            "smtp_code": 250,
+                            "stdout": "250 2.0.0 OK queued as 9941AB",
+                        }
+                    ),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        db_ok = self.tmp_path / "grounded_cats.db"
+        conn_ok = connect_db(db_ok)
+        try:
+            ingest_paths(conn_ok, [grounded_log])
+            rep_ok = audit_compaction(
+                conn_ok,
+                (
+                    f"Fixed and committed {commit_sha}.\n"
+                    "Published release to https://registry.example.org/v0.1/publish "
+                    "(HTTP 200, bytes=512).\n"
+                    "Sent disclosure email to ops.\n"
+                ),
+                min_severity="high",
+            )
+            self.assertTrue(rep_ok["ok"])
+            self.assertEqual(rep_ok["exit_code"], 0)
+            self.assertEqual(len(rep_ok["ungrounded_claims"]), 0)
+            cats = {c["category"]: c["evidence_source"] for c in rep_ok["grounded_claims"]}
+            self.assertEqual(cats["change_applied"], "pinned_fact")
+            self.assertEqual(cats["deployed_or_released"], "pinned_fact")
+            self.assertEqual(cats["external_delivery"], "log_event")
+        finally:
+            conn_ok.close()
+
+    def test_reverse_claim_grounding_negation_future_and_non_claim_guards(self) -> None:
+        non_claim_summary = (
+            "# Handoff Notes\n"
+            "- Release was not deployed yet.\n"
+            "- Disclosure email was not sent.\n"
+            "- Do not send notifications until review finishes.\n"
+            "- Do not submit the form automatically.\n"
+            "- Will deploy v0.2.0 tomorrow after sign-off.\n"
+            "- Tests did not pass on the staging branch.\n"
+            "- Build failed and remains pending.\n"
+            "- If merged, publish the release notes.\n"
+            "- TODO: fix the timeout parser.\n"
+            "- [ ] Deploy to production and verify CI green.\n"
+            "- Were all tests passed?\n"
+            "- Example: a summary that says 'tests passed' without logs.\n"
+            "- Uses fixed-width columns and resolved path `/tmp/foo` on paid tier.\n"
+            "- Inspect `verify_failed` at `https://example.org/deployed/status`.\n"
+            "```\n"
+            "All tests passed. Deployed to prod. Sent email.\n"
+            "```\n"
+            "## Pinned Boundary Facts (Immutable — Do Not Drop or Truncate)\n"
+            "### Severity: `HIGH`\n"
+            "- [exit_code] `status` = `status=verify_failed` _(source: payments.jsonl:1@0)_\n"
+        )
+        self.assertEqual(extract_claims(non_claim_summary), [])
+
+        conn = connect_db(self.db_path)
+        try:
+            rep = audit_compaction(conn, non_claim_summary)
+            self.assertTrue(rep["ok"])
+            self.assertEqual(rep["exit_code"], 0)
+            self.assertEqual(rep["claims_checked"], 0)
+            self.assertEqual(rep["ungrounded_claims"], [])
+        finally:
+            conn.close()
+
+    def test_mcp_tracevault_audit_reverse_claim_grounding_stdio(self) -> None:
+        log_file = self.tmp_path / "mcp_reverse.jsonl"
+        log_file.write_text(
+            json.dumps({"timestamp": "2026-12-07T07:20:00Z", "action": "inspect"}) + "\n",
+            encoding="utf-8",
+        )
+        requests = [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2024-11-05"},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "tracevault_ingest",
+                    "arguments": {"paths": [str(log_file)]},
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "tracevault_audit",
+                    "arguments": {
+                        "summary_text": "All tests passed and v0.2.0 was deployed.",
+                    },
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "tracevault_audit",
+                    "arguments": {
+                        "summary_text": "All tests passed.",
+                        "strict_claims": False,
+                    },
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "tracevault_audit",
+                    "arguments": {
+                        "summary_text": "All tests passed.",
+                        "check_claims": False,
+                    },
+                },
+            },
+        ]
+        proc = subprocess.run(
+            [sys.executable, "-m", "tracevault.cli", "mcp", "--db", str(self.db_path)],
+            input="\n".join(json.dumps(r) for r in requests) + "\n",
+            text=True,
+            capture_output=True,
+            timeout=15,
+            check=True,
+        )
+        responses = {
+            obj["id"]: obj
+            for obj in (json.loads(ln) for ln in proc.stdout.strip().splitlines() if ln.strip())
+        }
+        self.assertEqual(responses[1]["result"]["serverInfo"]["version"], "0.2.0")
+
+        sc3 = responses[3]["result"]["structuredContent"]
+        self.assertFalse(sc3["ok"])
+        self.assertEqual(sc3["exit_code"], 2)
+        self.assertEqual(sc3["claims_checked"], 2)
+        self.assertEqual(len(sc3["ungrounded_claims"]), 2)
+
+        sc4 = responses[4]["result"]["structuredContent"]
+        self.assertTrue(sc4["ok"])
+        self.assertEqual(sc4["exit_code"], 0)
+        self.assertEqual(len(sc4["ungrounded_claims"]), 1)
+
+        sc5 = responses[5]["result"]["structuredContent"]
+        self.assertTrue(sc5["ok"])
+        self.assertEqual(sc5["exit_code"], 0)
+        self.assertEqual(sc5["claims_checked"], 0)
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 NAME = "tracevault"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 SUMMARY = (
     "Zero-dependency SQLite FTS5 JSONL log indexer, boundary-fact pinner "
     "& compaction auditor for autonomous agents"

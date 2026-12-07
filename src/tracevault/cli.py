@@ -108,7 +108,10 @@ def build_parser() -> argparse.ArgumentParser:
     # tracevault audit
     p_audit = sub.add_parser(
         "audit",
-        help="Audit a compacted handoff/summary file against pinned Boundary Facts.",
+        help=(
+            "Bidirectionally audit a compacted handoff/summary file: verify pinned Boundary Facts "
+            "are preserved AND positive status claims are grounded in facts or indexed logs."
+        ),
     )
     p_audit.add_argument(
         "--summary",
@@ -122,6 +125,33 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["critical", "high", "info"],
         default="high",
         help="Minimum Boundary Fact severity to audit (default: high).",
+    )
+    p_audit.add_argument(
+        "--check-claims",
+        dest="check_claims",
+        action="store_true",
+        default=True,
+        help="Enable reverse claim-grounding verification on summary claims (default: enabled).",
+    )
+    p_audit.add_argument(
+        "--no-claim-check",
+        "--no-check-claims",
+        dest="check_claims",
+        action="store_false",
+        help="Disable reverse claim-grounding verification.",
+    )
+    p_audit.add_argument(
+        "--strict-claims",
+        dest="strict_claims",
+        action="store_true",
+        default=True,
+        help="Exit 2 when any ungrounded claim is detected (default: enabled).",
+    )
+    p_audit.add_argument(
+        "--no-strict-claims",
+        dest="strict_claims",
+        action="store_false",
+        help="Report ungrounded claims without failing exit code (exit 2 only on critical fact loss).",
     )
     p_audit.add_argument("--json", action="store_true", help="Emit JSON output.")
 
@@ -223,6 +253,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     summary_text,
                     min_severity=args.severity,
                     summary_source=str(summary_file),
+                    check_claims=args.check_claims,
+                    strict_claims=args.strict_claims,
                 )
             finally:
                 conn.close()

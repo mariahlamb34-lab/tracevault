@@ -370,6 +370,20 @@ def extract_boundary_facts(sanitized_obj: Any, sanitized_line: str) -> list[Boun
                     )
 
             # 2. Traverse children
+            dict_has_failure = False
+            for _k, _v in node.items():
+                _nk = normalize_key(str(_k))
+                if _nk in ("exit_code", "returncode", "exit_status", "command_exit_code"):
+                    if isinstance(_v, int) and not isinstance(_v, bool) and _v != 0:
+                        dict_has_failure = True
+                elif _nk == "timed_out" and _v is True:
+                    dict_has_failure = True
+                elif _nk in ("ok", "success", "passed") and _v is False:
+                    dict_has_failure = True
+                elif _nk in ("status", "verdict") and isinstance(_v, str):
+                    if _v.strip().lower() in _FAILURE_STATUS_VALUES:
+                        dict_has_failure = True
+
             for k, v in node.items():
                 k_str = str(k)
                 norm_k = normalize_key(k_str)
@@ -378,15 +392,25 @@ def extract_boundary_facts(sanitized_obj: Any, sanitized_line: str) -> list[Boun
 
                 # Exit code / failure boundary checks on scalar fields
                 if norm_k in ("exit_code", "returncode", "exit_status"):
-                    if isinstance(v, int) and not isinstance(v, bool) and v != 0:
-                        add_fact(
-                            "exit_code",
-                            norm_k,
-                            f"{norm_k}={v}",
-                            f"exit_code={v}",
-                            "high",
-                            needle=str(v),
-                        )
+                    if isinstance(v, int) and not isinstance(v, bool):
+                        if v != 0:
+                            add_fact(
+                                "exit_code",
+                                norm_k,
+                                f"{norm_k}={v}",
+                                f"exit_code={v}",
+                                "high",
+                                needle=str(v),
+                            )
+                        elif not dict_has_failure:
+                            add_fact(
+                                "exit_code",
+                                norm_k,
+                                f"{norm_k}=0",
+                                "exit_code=0",
+                                "info",
+                                needle=f"{k_str}",
+                            )
                 elif norm_k == "timed_out" and v is True:
                     add_fact(
                         "exit_code",

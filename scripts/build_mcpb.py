@@ -13,7 +13,7 @@ SRC_PKG = ROOT / "src" / "tracevault"
 DIST_DIR = ROOT / "dist"
 
 FIXED_ZIP_DT = (2026, 12, 7, 0, 0, 0)
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 BUNDLE_NAME = f"tracevault-{VERSION}.mcpb"
 GITHUB_REPO = "mariahlamb34-lab/tracevault"
 GITHUB_REPO_ID = "1486338480"
@@ -122,8 +122,9 @@ def build_manifest() -> dict:
             {
                 "name": "tracevault_audit",
                 "description": (
-                    "Audit a compacted summary or handoff file against pinned Boundary Facts, "
-                    "classifying each as preserved, mutated_or_truncated, or dropped."
+                    "Bidirectionally audit a compacted summary or handoff file: verify pinned "
+                    "Boundary Facts (preserved, mutated_or_truncated, dropped) AND run reverse "
+                    "claim-grounding on positive status claims against pinned facts and raw log events."
                 ),
             },
         ],

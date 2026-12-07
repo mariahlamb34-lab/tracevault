@@ -3,7 +3,7 @@
   "name": "sh.surge.neonlive/tracevault",
   "title": "TraceVault — JSONL Log Index & Compaction Auditor",
   "description": "Zero-dependency SQLite FTS5 JSONL log indexer, boundary-fact pinner & compaction auditor",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "websiteUrl": "https://github.com/mariahlamb34-lab/tracevault",
   "repository": {
     "url": "https://github.com/mariahlamb34-lab/tracevault",
@@ -13,9 +13,9 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/mariahlamb34-lab/tracevault/releases/download/v0.1.0/tracevault-0.1.0.mcpb",
-      "version": "0.1.0",
-      "fileSha256": "467e35009fd3f9dacaf026ff7956faedf516d3b6c22164d5add75928852eadc5",
+      "identifier": "https://github.com/mariahlamb34-lab/tracevault/releases/download/v0.2.0/tracevault-0.2.0.mcpb",
+      "version": "0.2.0",
+      "fileSha256": "ca2bedb630fe27a2eee004fd760a4f2b21ed77a49790e68941dc1e4b97a3b9e7",
       "transport": {
         "type": "stdio"
       }
