@@ -3,6 +3,7 @@
 [![CI](https://github.com/mariahlamb34-lab/tracevault/actions/workflows/ci.yml/badge.svg)](https://github.com/mariahlamb34-lab/tracevault/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
+[![TraceVault — listed on Serverdex](https://serverdex.io/brand/badge.svg)](https://serverdex.io/server/sh-surge-neonlive-tracevault?utm_source=badge)
 
 **Zero-dependency SQLite FTS5 JSONL log indexer, boundary-fact pinner, and compaction auditor for autonomous agents.**
 
