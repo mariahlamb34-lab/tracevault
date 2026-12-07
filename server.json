@@ -1,0 +1,24 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "sh.surge.neonlive/tracevault",
+  "title": "TraceVault — JSONL Log Index & Compaction Auditor",
+  "description": "Zero-dependency SQLite FTS5 JSONL log indexer, boundary-fact pinner & compaction auditor",
+  "version": "0.1.0",
+  "websiteUrl": "https://github.com/mariahlamb34-lab/tracevault",
+  "repository": {
+    "url": "https://github.com/mariahlamb34-lab/tracevault",
+    "source": "github",
+    "id": "1486338480"
+  },
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/mariahlamb34-lab/tracevault/releases/download/v0.1.0/tracevault-0.1.0.mcpb",
+      "version": "0.1.0",
+      "fileSha256": "467e35009fd3f9dacaf026ff7956faedf516d3b6c22164d5add75928852eadc5",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
